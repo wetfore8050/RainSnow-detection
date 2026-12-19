@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雨雪判別チャート</title>
+<style>
+:root {
+  --bg: #f3f5f7;
+  --card: #ffffff;
+  --ink: #1d2733;
+  --sub: #5b6876;
+  --line: #d5dbe1;
+  --grid: rgba(29, 39, 51, 0.10);
+  --rain: #c6dcf3;
+  --rain-snow: #cfeadd;
+  --snow-rain: #ecdcf0;
+  --snow: #f6f7fb;
+  --boundary: #3b4a5a;
+  --pt: #d9480f;
+  --pt-edge: #1d2733;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11161c;
+    --card: #1a222b;
+    --ink: #e6ebf0;
+    --sub: #97a3af;
+    --line: #2d3945;
+    --grid: rgba(230, 235, 240, 0.12);
+    --rain: #1f3e5c;
+    --rain-snow: #20473a;
+    --snow-rain: #402a4a;
+    --snow: #2a3340;
+    --boundary: #aab7c4;
+    --pt: #ff922b;
+    --pt-edge: #ffffff;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
+  line-height: 1.5;
+}
+header, main { max-width: 1200px; margin: 0 auto; padding: 0 16px; }
+header { padding-top: 20px; }
+h1 { font-size: 1.25rem; margin: 0 0 12px; }
+.controls {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+.controls .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.controls input[type=range] { flex: 1 1 260px; min-width: 200px; }
+#windowLabel { font-variant-numeric: tabular-nums; font-weight: 600; }
+button {
+  font: inherit; color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: 4px; padding: 3px 12px; cursor: pointer;
+}
+button:focus-visible, input:focus-visible { outline: 2px solid var(--pt); outline-offset: 2px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; font-size: 0.85rem; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 14px; height: 14px; border: 1px solid var(--boundary); display: inline-block; }
+#status { color: var(--sub); font-size: 0.8rem; margin: 8px 0 0; }
+main { padding-bottom: 32px; }
+#grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+@media (max-width: 760px) { #grid { grid-template-columns: minmax(0, 1fr); } }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 10px 8px;
+}
+.card h2 { font-size: 1rem; margin: 0; }
+.card .note { color: var(--sub); font-size: 0.72rem; min-height: 1.1em; }
+.card svg { width: 100%; height: auto; display: block; margin-top: 4px; }
+.card .info { font-size: 0.78rem; color: var(--sub); font-variant-numeric: tabular-nums; min-height: 1.5em; }
+.card .info b { color: var(--ink); font-weight: 600; }
+svg text { fill: var(--sub); font-size: 9px; }
+svg .axis-title { fill: var(--ink); font-size: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>雨雪判別チャート(アメダス実況)</h1>
+  <div class="controls">
+    <div class="row">
+      <label for="slider">表示時刻</label>
+      <input id="slider" type="range" min="0" max="0" step="1" value="0" disabled>
+      <span id="windowLabel">読み込み中…</span>
+      <button id="reload" type="button">再取得</button>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--rain)"></i>雨</span>
+      <span><i style="background:var(--rain-snow)"></i>雨または雪</span>
+      <span><i style="background:var(--snow-rain)"></i>雪または雨</span>
+      <span><i style="background:var(--snow)"></i>雪</span>
+    </div>
+    <p id="status"></p>
+  </div>
+</header>
+<main>
+  <div id="grid"></div>
+</main>
+
+<script>
+"use strict";
+
+/* ---------- 設定 ---------- */
+const STATIONS = {
+  hitachi:     { id: "40136", name: "日立" },
+  hitachiomiya:{ id: "40091", name: "常陸大宮" },
+  mito:        { id: "40201", name: "水戸" },
+  edogawa:     { id: "44136", name: "江戸川臨海" },
+  tokyo:       { id: "44132", name: "東京" },
+  yokohama:    { id: "46106", name: "横浜" },
+  hotaka:      { id: "48296", name: "穂高" },
+  fukui:       { id: "57066", name: "福井" }
+};
+
+// 表示順(3列)。special は 日立:常陸大宮:水戸 = 1:3:2 の重み付き平均
+const CHARTS = [
+  { key: "special", name: "特殊地点", note: "日立:常陸大宮:水戸 = 1:3:2",
+    parts: [["hitachi", 1], ["hitachiomiya", 3], ["mito", 2]] },
+  { key: "hitachiomiya", name: "常陸大宮" },
+  { key: "mito", name: "水戸" },
+  { key: "edogawa", name: "江戸川臨海" },
+  { key: "tokyo", name: "東京" },
+  { key: "yokohama", name: "横浜" },
+  { key: "hotaka", name: "穂高" },
+  { key: "fukui", name: "福井" }
+];
+
+const XMIN = -5, XMAX = 10, YMIN = 40, YMAX = 100;
+const WINDOW_HOURS = 6;           // 表示する期間
+const BACK_FILES = 16;            // 最新ファイルから3時間 × 16 = 48時間前まで
+const HOUR = 3600 * 1000;
+
+/* 判別式: y = -(100/9) * (x - c),  0 < x < 6 */
+const C1 = 10.5, C2 = 9.75, C3 = 8.75;
+const f = c => x => -(100 / 9) * (x - c);
+const f1 = f(C1), f2 = f(C2), f3 = f(C3);
+
+/* ---------- 時刻ユーティリティ(JSTを「ずらしたUTC」で保持) ---------- */
+const JST_OFFSET = 9 * HOUR;
+const pad = n => String(n).padStart(2, "0");
+
+function fileUrl(stationId, ms) {
+  const d = new Date(ms);
+  const ymd = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}`;
+  return `https://www.jma.go.jp/bosai/amedas/data/point/${stationId}/${ymd}_${pad(d.getUTCHours())}.json`;
+}
+function parseKey(k) {
+  return Date.UTC(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6, 8), +k.slice(8, 10), +k.slice(10, 12), 0);
+}
+function fmt(ms) {
+  const d = new Date(ms);
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+
+/* ---------- データ取得 ---------- */
+let netOk = 0, netFail = 0;
+async function fetchJson(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) { netOk++; return null; }   // 404など(ファイル未生成)
+    netOk++;
+    return await r.json();
+  } catch (e) {
+    netFail++;                               // CORS・通信エラー
+    return null;
+  }
+}
+
+async function loadStation(stationId) {
+  const nowJst = Date.now() + JST_OFFSET;
+  let base = Math.floor(nowJst / (3 * HOUR)) * 3 * HOUR;
+
+  // 最新ファイル。無ければ3時間前を最新として扱う
+  let first = await fetchJson(fileUrl(stationId, base));
+  if (!first) {
+    base -= 3 * HOUR;
+    first = await fetchJson(fileUrl(stationId, base));
+  }
+
+  const rest = [];
+  for (let k = 1; k <= BACK_FILES; k++) rest.push(fetchJson(fileUrl(stationId, base - k * 3 * HOUR)));
+  const files = [first, ...(await Promise.all(rest))];
+
+  const map = new Map();
+  for (const file of files) {
+    if (!file) continue;
+    for (const [key, rec] of Object.entries(file)) {
+      const temp = rec.temp ? rec.temp[0] : null;
+      const hum = rec.humidity ? rec.humidity[0] : null;
+      if (temp == null || hum == null) continue;   // 欠測は除外
+      map.set(parseKey(key), { t: parseKey(key), temp, hum });
+    }
+  }
+  return [...map.values()].sort((a, b) => a.t - b.t);
+}
+
+/* 特殊地点: 全構成地点に値がある時刻のみ重み付き平均 */
+function buildSpecial(parts, raw) {
+  const maps = parts.map(([k]) => new Map(raw[k].map(p => [p.t, p])));
+  const wsum = parts.reduce((s, [, w]) => s + w, 0);
+  const out = [];
+  for (const t of maps[0].keys()) {
+    if (!maps.every(m => m.has(t))) continue;
+    let temp = 0, hum = 0;
+    parts.forEach(([, w], i) => {
+      const p = maps[i].get(t);
+      temp += w * p.temp;
+      hum += w * p.hum;
+    });
+    out.push({ t, temp: temp / wsum, hum: hum / wsum });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/* ---------- 描画 ---------- */
+const W = 360, H = 300, ML = 38, MR = 10, MT = 10, MB = 34;
+const PW = W - ML - MR, PH = H - MT - MB;
+const X = x => ML + (x - XMIN) / (XMAX - XMIN) * PW;
+const Y = y => MT + (YMAX - y) / (YMAX - YMIN) * PH;
+const poly = pts => pts.map(([x, y]) => `${X(x).toFixed(1)},${Y(y).toFixed(1)}`).join(" ");
+
+function backgroundSvg(clipId) {
+  const BIG = 300;
+  const snow = [[-5, -BIG], [6, -BIG], [6, f3(6)], [0, f3(0)], [0, BIG], [-5, BIG]];
+  const snowRain = [[0, f3(0)], [6, f3(6)], [6, f2(6)], [0, f2(0)]];
+  const rainSnow = [[0, f2(0)], [6, f2(6)], [6, f1(6)], [0, f1(0)]];
+  const rain = [[0, BIG], [0, f1(0)], [6, f1(6)], [6, -BIG], [15, -BIG], [15, BIG]];
+  const line = (a, b) => `<line x1="${X(a[0])}" y1="${Y(a[1])}" x2="${X(b[0])}" y2="${Y(b[1])}" stroke="var(--boundary)" stroke-width="1.2"/>`;
+
+  let s = `<g clip-path="url(#${clipId})">`;
+  s += `<polygon points="${poly(snow)}" fill="var(--snow)"/>`;
+  s += `<polygon points="${poly(snowRain)}" fill="var(--snow-rain)"/>`;
+  s += `<polygon points="${poly(rainSnow)}" fill="var(--rain-snow)"/>`;
+  s += `<polygon points="${poly(rain)}" fill="var(--rain)"/>`;
+  // グリッド
+  for (let x = XMIN; x <= XMAX; x++) {
+    s += `<line x1="${X(x)}" y1="${MT}" x2="${X(x)}" y2="${MT + PH}" stroke="var(--grid)" stroke-width="${x % 5 === 0 ? 1 : 0.5}"/>`;
+  }
+  for (let y = YMIN; y <= YMAX; y += 10) {
+    s += `<line x1="${ML}" y1="${Y(y)}" x2="${ML + PW}" y2="${Y(y)}" stroke="var(--grid)" stroke-width="0.8"/>`;
+  }
+  // 境界線
+  s += line([0, f1(0)], [6, f1(6)]) + line([0, f2(0)], [6, f2(6)]) + line([0, f3(0)], [6, f3(6)]);
+  s += `<line x1="${X(0)}" y1="${MT}" x2="${X(0)}" y2="${MT + PH}" stroke="var(--boundary)" stroke-width="1.2"/>`;
+  s += `<line x1="${X(6)}" y1="${MT}" x2="${X(6)}" y2="${MT + PH}" stroke="var(--boundary)" stroke-width="1.2"/>`;
+  s += `</g>`;
+  return s;
+}
+
+function axesSvg() {
+  let s = `<rect x="${ML}" y="${MT}" width="${PW}" height="${PH}" fill="none" stroke="var(--boundary)" stroke-width="1"/>`;
+  for (let x = XMIN; x <= XMAX; x++) {
+    s += `<text x="${X(x)}" y="${MT + PH + 12}" text-anchor="middle">${x}</text>`;
+  }
+  for (let y = YMIN; y <= YMAX; y += 10) {
+    s += `<text x="${ML - 5}" y="${Y(y) + 3}" text-anchor="end">${y}</text>`;
+  }
+  s += `<text class="axis-title" x="${ML + PW / 2}" y="${H - 6}" text-anchor="middle">気温 (℃)</text>`;
+  s += `<text class="axis-title" transform="translate(11 ${MT + PH / 2}) rotate(-90)" text-anchor="middle">湿度 (%)</text>`;
+  return s;
+}
+
+function renderCard(el, idx, series, S, E) {
+  const clipId = `clip-${idx}`;
+  const pts = series.filter(p => p.t > S && p.t <= E);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="雨雪判別チャート">`;
+  svg += `<defs><clipPath id="${clipId}"><rect x="${ML}" y="${MT}" width="${PW}" height="${PH}"/></clipPath></defs>`;
+  svg += backgroundSvg(clipId);
+
+  const alpha = t => 0.12 + 0.88 * ((t - S) / (WINDOW_HOURS * HOUR));
+  svg += `<g clip-path="url(#${clipId})">`;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    svg += `<line x1="${X(a.temp).toFixed(1)}" y1="${Y(a.hum).toFixed(1)}" x2="${X(b.temp).toFixed(1)}" y2="${Y(b.hum).toFixed(1)}" stroke="var(--pt)" stroke-width="1.3" stroke-opacity="${alpha(b.t).toFixed(2)}"/>`;
+  }
+  pts.forEach((p, i) => {
+    const last = i === pts.length - 1;
+    svg += `<circle cx="${X(p.temp).toFixed(1)}" cy="${Y(p.hum).toFixed(1)}" r="${last ? 5 : 2.4}" fill="var(--pt)" fill-opacity="${alpha(p.t).toFixed(2)}"` +
+           (last ? ` stroke="var(--pt-edge)" stroke-width="1.5"` : "") + `/>`;
+  });
+  svg += `</g>` + axesSvg() + `</svg>`;
+  el.querySelector(".chart").innerHTML = svg;
+
+  const info = el.querySelector(".info");
+  if (pts.length) {
+    const p = pts[pts.length - 1];
+    info.innerHTML = `${fmt(p.t)}　気温 <b>${p.temp.toFixed(1)}℃</b>　湿度 <b>${p.hum.toFixed(0)}%</b>`;
+  } else {
+    info.textContent = "この期間のデータなし";
+  }
+}
+
+/* ---------- 全体 ---------- */
+let allSeries = {};   // chart.key -> series
+let tLatest = 0, tOldest = 0;
+const grid = document.getElementById("grid");
+const slider = document.getElementById("slider");
+const windowLabel = document.getElementById("windowLabel");
+const statusEl = document.getElementById("status");
+
+function buildCards() {
+  grid.innerHTML = "";
+  CHARTS.forEach((c, i) => {
+    const sec = document.createElement("section");
+    sec.className = "card";
+    sec.id = `card-${i}`;
+    sec.innerHTML = `<h2>${c.name}</h2><div class="note">${c.note || ""}</div><div class="chart"></div><div class="info"></div>`;
+    grid.appendChild(sec);
+  });
+}
+
+function renderAll() {
+  const maxK = Number(slider.max);
+  const k = maxK - Number(slider.value);       // 最新から何時間前か
+  const E = tLatest - k * HOUR;
+  const S = E - WINDOW_HOURS * HOUR;
+  windowLabel.textContent = `${fmt(S)} 〜 ${fmt(E)}` + (k === 0 ? "(最新)" : `(最新の${k}時間前)`);
+  CHARTS.forEach((c, i) => renderCard(document.getElementById(`card-${i}`), i, allSeries[c.key], S, E));
+}
+
+async function loadAll() {
+  netOk = 0; netFail = 0;
+  slider.disabled = true;
+  windowLabel.textContent = "読み込み中…";
+  statusEl.textContent = "アメダスデータを取得しています…";
+  buildCards();
+
+  const ids = Object.keys(STATIONS);
+  const results = await Promise.all(ids.map(k => loadStation(STATIONS[k].id)));
+  const raw = {};
+  ids.forEach((k, i) => { raw[k] = results[i]; });
+
+  allSeries = {};
+  for (const c of CHARTS) {
+    allSeries[c.key] = c.parts ? buildSpecial(c.parts, raw) : raw[c.key];
+  }
+
+  const times = Object.values(allSeries).flat().map(p => p.t);
+  if (!times.length) {
+    windowLabel.textContent = "データを取得できませんでした";
+    statusEl.textContent = netFail > 0
+      ? "通信に失敗しました。ブラウザから気象庁サーバーへ直接アクセスできない可能性があります(CORS)。その場合はGitHub Actionsで取得してJSONを配信する方式に切り替えてください。"
+      : "有効なデータがありません。";
+    return;
+  }
+  tLatest = Math.max(...times);
+  tOldest = Math.min(...times);
+
+  const maxK = Math.max(0, Math.floor((tLatest - tOldest - WINDOW_HOURS * HOUR) / HOUR));
+  slider.max = String(maxK);
+  slider.value = String(maxK);                  // 右端 = 最新
+  slider.disabled = maxK === 0;
+
+  const missing = ids.filter(k => raw[k].length === 0).map(k => STATIONS[k].name);
+  statusEl.textContent = `最新データ: ${fmt(tLatest)}(JST)` +
+    (missing.length ? `　取得できなかった地点: ${missing.join("、")}` : "");
+  renderAll();
+}
+
+slider.addEventListener("input", renderAll);
+document.getElementById("reload").addEventListener("click", loadAll);
+loadAll();
+</script>
+</body>
+</html>
